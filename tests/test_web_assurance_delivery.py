@@ -256,3 +256,29 @@ def test_recoverable_runtime_accepts_bounded_content_newsletter_and_search(
     assert design["status"] == "PASS"
     assert "/en/insights" in routes
     assert "/tr/search" in routes
+
+
+def test_source_assurance_binds_request_scoped_script_nonce(tmp_path: Path) -> None:
+    source = materialize_next_project(
+        _spec(), {"primary_composition": "minimal-institutional"}, tmp_path / "source"
+    )
+    receipt = certify_with_bounded_repair(Path(source.root_path), max_attempts=2)
+    certified = Path(str(receipt["certified_project_path"]))
+    proxy = (certified / "proxy.ts").read_text(encoding="utf-8")
+    assert "randomBytes(18)" in proxy
+    assert "script-src 'self' 'nonce-" in proxy
+    assert "'strict-dynamic'" in proxy
+    assert "object-src 'none'" in proxy
+    assert "script-src 'self' 'unsafe-inline'" not in proxy
+    assert 'headers.set("Content-Security-Policy", policy)' in proxy
+    assert 'response.headers.set("Content-Security-Policy", policy)' in proxy
+    assert "Content-Security-Policy" not in (certified / "next.config.mjs").read_text()
+    for relative in ("app/(root)/layout.tsx", "app/en/layout.tsx", "app/tr/layout.tsx"):
+        assert 'export const dynamic = "force-dynamic";' in (
+            certified / relative
+        ).read_text(encoding="utf-8")
+    (certified / "proxy.ts").write_text(
+        proxy.replace("'strict-dynamic'", "'unsafe-inline'"), encoding="utf-8"
+    )
+    with pytest.raises(WebAssuranceError, match="nonce-proxy-unexpected"):
+        certify_with_bounded_repair(certified, max_attempts=2)
