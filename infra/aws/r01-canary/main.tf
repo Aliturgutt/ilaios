@@ -1,7 +1,8 @@
 data "aws_caller_identity" "current" {}
 
 locals {
-  name = "ilaios-r01-canary"
+  name            = "ilaios-r01-canary"
+  ingress_enabled = var.enable_canary && !var.maintenance_paused
   tags = {
     Application  = "ILAIOS"
     Environment  = lower(var.release_state)
@@ -246,7 +247,7 @@ resource "aws_ecs_task_definition" "runtime" {
 }
 
 resource "aws_lb" "canary" {
-  count                      = var.enable_canary ? 1 : 0
+  count                      = local.ingress_enabled ? 1 : 0
   name                       = local.name
   load_balancer_type         = "application"
   drop_invalid_header_fields = true
@@ -269,7 +270,7 @@ resource "aws_lb_target_group" "runtime" {
 }
 
 resource "aws_lb_listener" "https" {
-  count             = var.enable_canary ? 1 : 0
+  count             = local.ingress_enabled ? 1 : 0
   load_balancer_arn = aws_lb.canary[0].arn
   port              = 443
   protocol          = "HTTPS"
@@ -300,10 +301,13 @@ resource "aws_ecs_service" "runtime" {
     security_groups  = [aws_security_group.runtime[0].id]
     assign_public_ip = true
   }
-  load_balancer {
-    target_group_arn = aws_lb_target_group.runtime[0].arn
-    container_name   = "runtime"
-    container_port   = 8080
+  dynamic "load_balancer" {
+    for_each = local.ingress_enabled ? [1] : []
+    content {
+      target_group_arn = aws_lb_target_group.runtime[0].arn
+      container_name   = "runtime"
+      container_port   = 8080
+    }
   }
   depends_on = [aws_lb_listener.https, aws_efs_mount_target.state]
 }
