@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .web_factory import _localized_term
+
 
 class WebAssuranceError(RuntimeError):
     """Raised when generated Web source cannot pass bounded assurance."""
@@ -194,7 +196,6 @@ def _inspect(root: Path) -> list[WebAssuranceFinding]:
         "package.json",
         "site.json",
         "next.config.mjs",
-        "app/layout.tsx",
         "app/globals.css",
         "components/PageShell.tsx",
     )
@@ -211,9 +212,17 @@ def _inspect(root: Path) -> list[WebAssuranceFinding]:
     if findings:
         return findings
 
+    layouts = _layout_targets(root, _site_spec(root))
+    for relative in layouts:
+        if not _exists(root, relative):
+            findings.append(WebAssuranceFinding(
+                "required-file-missing", "build", relative, "required root layout is missing"
+            ))
+    if findings:
+        return findings
+
     config = _read(root, "next.config.mjs")
     for marker, code in (
-        ("Content-Security-Policy", "csp-missing"),
         ("X-Content-Type-Options", "security-headers-missing"),
         ("Referrer-Policy", "security-headers-missing"),
         ("Permissions-Policy", "security-headers-missing"),
@@ -223,14 +232,39 @@ def _inspect(root: Path) -> list[WebAssuranceFinding]:
                 WebAssuranceFinding(code, "security", "next.config.mjs", marker)
             )
 
-    layout = _read(root, "app/layout.tsx")
-    for marker, code in (
-        ("openGraph", "open-graph-missing"),
-        ("alternates", "canonical-metadata-missing"),
-        ("icons", "favicon-metadata-missing"),
-    ):
-        if marker not in layout:
-            findings.append(WebAssuranceFinding(code, "seo", "app/layout.tsx", marker))
+    if "Content-Security-Policy" in config:
+        findings.append(WebAssuranceFinding(
+            "legacy-csp-header", "security", "next.config.mjs",
+            "CSP must have one request-scoped nonce authority",
+        ))
+    if not _exists(root, "proxy.ts"):
+        findings.append(WebAssuranceFinding(
+            "nonce-proxy-missing", "security", "proxy.ts", "request-scoped CSP",
+        ))
+    elif _read(root, "proxy.ts") != _nonce_proxy():
+        findings.append(WebAssuranceFinding(
+            "nonce-proxy-unexpected", "security", "proxy.ts",
+            "unexpected security header implementation",
+        ))
+
+    for relative, (language, _) in layouts.items():
+        layout = _read(root, relative)
+        if 'export const dynamic = "force-dynamic";' not in layout:
+            findings.append(WebAssuranceFinding(
+                "nonce-dynamic-layout-missing", "security", relative,
+                "nonce-bearing documents must render per request",
+            ))
+        if f'<html lang="{language}">' not in layout:
+            findings.append(WebAssuranceFinding(
+                "layout-language-mismatch", "accessibility", relative, language
+            ))
+        for marker, code in (
+            ("openGraph", "open-graph-missing"),
+            ("alternates", "canonical-metadata-missing"),
+            ("icons", "favicon-metadata-missing"),
+        ):
+            if marker not in layout:
+                findings.append(WebAssuranceFinding(code, "seo", relative, marker))
 
     for relative, code in (
         ("app/robots.ts", "robots-missing"),
@@ -383,7 +417,9 @@ def _inspect(root: Path) -> list[WebAssuranceFinding]:
 
 def _is_repairable(code: str) -> bool:
     return code in {
-        "csp-missing",
+        "legacy-csp-header",
+        "nonce-proxy-missing",
+        "nonce-dynamic-layout-missing",
         "security-headers-missing",
         "open-graph-missing",
         "canonical-metadata-missing",
@@ -409,16 +445,21 @@ def _apply_repairs(root: Path, findings: list[WebAssuranceFinding]) -> set[str]:
     document = _site_document(root)
     spec = document["spec"]
 
-    if codes & {"csp-missing", "security-headers-missing"}:
+    if codes & {"legacy-csp-header", "security-headers-missing"}:
         _write(root, "next.config.mjs", _next_config())
         changed.add("next.config.mjs")
+    if "nonce-proxy-missing" in codes:
+        _write(root, "proxy.ts", _nonce_proxy())
+        changed.add("proxy.ts")
     if codes & {
+        "nonce-dynamic-layout-missing",
         "open-graph-missing",
         "canonical-metadata-missing",
         "favicon-metadata-missing",
     }:
-        _write(root, "app/layout.tsx", _layout(spec))
-        changed.add("app/layout.tsx")
+        for relative, (language, css_path) in _layout_targets(root, spec).items():
+            _write(root, relative, _layout(spec, language, css_path))
+            changed.add(relative)
     if "robots-missing" in codes:
         _write(root, "app/robots.ts", _robots())
         changed.add("app/robots.ts")
@@ -496,7 +537,6 @@ def _apply_repairs(root: Path, findings: list[WebAssuranceFinding]) -> set[str]:
 def _next_config() -> str:
     return '''/** @type {import('next').NextConfig} */
 const securityHeaders = [
-  { key: "Content-Security-Policy", value: "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
@@ -511,15 +551,55 @@ export default config;
 '''
 
 
-def _layout(spec: dict[str, Any]) -> str:
+def _nonce_proxy() -> str:
+    # Next.js reads the request CSP to nonce its own hydration scripts.
+    # The response carries the same policy; no global unsafe-inline script fallback.
+    return '''import { randomBytes } from "node:crypto";
+import { NextRequest, NextResponse } from "next/server";
+
+export function proxy(request: NextRequest) {
+  const nonce = randomBytes(18).toString("base64");
+  const policy = `default-src 'self'; img-src 'self' data: https:; style-src 'self' 'nonce-${nonce}'; style-src-attr 'none'; script-src 'self' 'nonce-${nonce}' 'strict-dynamic'; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`;
+  const headers = new Headers(request.headers);
+  headers.set("Content-Security-Policy", policy);
+  const response = NextResponse.next({ request: { headers } });
+  response.headers.set("Content-Security-Policy", policy);
+  response.headers.set("Cache-Control", "private, no-store");
+  return response;
+}
+
+export const config = {
+  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+};
+'''
+
+
+def _layout_targets(root: Path, spec: dict[str, Any]) -> dict[str, tuple[str, str]]:
+    locales = spec.get("locales") or ["en"]
+    if not isinstance(locales, list) or any(locale not in ("en", "tr") for locale in locales):
+        raise WebAssuranceError("generated site locales are invalid")
+    # Existing single-root artifacts retain their original layout path.
+    # New bilingual projects have independent document roots, including redirect.
+    if _exists(root, "app/layout.tsx") and not _exists(root, "app/(root)/page.tsx"):
+        return {"app/layout.tsx": (locales[0], "./globals.css")}
+    if len(locales) == 1:
+        return {"app/layout.tsx": (locales[0], "./globals.css")}
+    return {
+        "app/(root)/layout.tsx": (locales[0], "../globals.css"),
+        **{f"app/{locale}/layout.tsx": (locale, "../globals.css") for locale in locales},
+    }
+
+
+def _layout(spec: dict[str, Any], language: str, css_path: str) -> str:
     business = json.dumps(str(spec.get("business_name", "Website")), ensure_ascii=False)
-    category = json.dumps(str(spec.get("business_category", "business")), ensure_ascii=False)
-    locale = json.dumps(str((spec.get("locales") or ["en"])[0]))
+    category = json.dumps(_localized_term(str(spec.get("business_category", "business")), language), ensure_ascii=False)
+    locale = json.dumps(language)
     return f'''import type {{ Metadata }} from "next";
 import type {{ ReactNode }} from "react";
-import "./globals.css";
+import {json.dumps(css_path)};
 
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
+export const dynamic = "force-dynamic";
 export const metadata: Metadata = {{
   metadataBase: new URL(siteUrl),
   title: {business},

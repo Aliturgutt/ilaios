@@ -120,7 +120,7 @@ def derive_website_spec(request_id: str, objective: str) -> WebsiteSpec:
         raise ValueError("website request and objective must be non-blank and trimmed")
     if len(objective) > 20_000:
         raise ValueError("website objective exceeds one-prompt input limit")
-    normalized = " ".join(objective.casefold().split())
+    normalized = " ".join(objective.casefold().replace("i\u0307", "i").split())
     site_id = f"site-{hashlib.sha256(f'{request_id}\0{objective}'.encode()).hexdigest()[:20]}"
     bilingual = any(
         term in normalized
@@ -132,8 +132,11 @@ def derive_website_spec(request_id: str, objective: str) -> WebsiteSpec:
             "ingilizce/türkçe",
         )
     )
-    turkish = any(term in normalized for term in ("türkçe", "turkish", "turkce"))
-    english = any(term in normalized for term in ("english", "ingilizce"))
+    bilingual = bilingual or bool(
+        re.search(r"\b(?:tr\s*[/&,+-]\s*en|en\s*[/&,+-]\s*tr)\b", normalized)
+    )
+    turkish = bool(re.search(r"\b(?:t\u00fcrk\u00e7e|turkish|turkce)\b", normalized))
+    english = bool(re.search(r"\b(?:english|ingilizce|\u0131ngilizce)\b", normalized))
     locales = ("en", "tr") if bilingual or (turkish and english) else (("tr",) if turkish else ("en",))
     category = _category(normalized)
     premium = any(term in normalized for term in ("premium", "luxury", "lüks", "high-end"))
@@ -348,6 +351,19 @@ def _category(normalized: str) -> str:
 
 
 def _business_name(objective: str, category: str) -> str:
+    # Explicit brand declarations take precedence over the legacy English heuristic.
+    # Bound unquoted names to uppercase words; quoted names may use mixed case.
+    upper = r"[A-Z\u00c7\u011e\u0130\u00d6\u015e\u00dc][A-Z\u00c7\u011e\u0130\u00d6\u015e\u00dc0-9&'-]*"
+    name = rf'(?:"([^"\r\n]{{1,48}})"|({upper}(?:[ \t]+{upper}){{0,5}}))'
+    for pattern in (
+        rf"(?i:\b(?:brand|marka(?:s[\u0131i])?)\s*:\s*){name}(?![\w-])",
+        rf"(?<![\w-]){name}\s+(?i:brand|marka(?:s[\u0131i])?)\b",
+    ):
+        explicit = re.search(pattern, objective)
+        if explicit:
+            candidate = (explicit.group(1) or explicit.group(2)).strip()
+            if 1 <= len(candidate) <= 48:
+                return candidate
     match = re.search(r"\bfor\s+([A-Z][A-Za-z0-9&' -]{1,48})", objective)
     if match:
         candidate = match.group(1).strip(" .,-")
@@ -393,8 +409,15 @@ def _pages(category: str, normalized: str) -> tuple[str, ...]:
         "professional services": ("home", "services", "about", "contact"),
     }
     pages = category_pages[category]
+    product_requested = bool(re.search(
+        r"\b(?:products?\s+(?:pages?|catalog(?:ue)?)|products|"
+        r"[u\u00fc]r[u\u00fc]n(?:ler(?:i)?)?\s+sayfas[\u0131i]|[u\u00fc]r[u\u00fc]nler)\b",
+        normalized,
+    ))
+    if product_requested and "product" not in pages:
+        pages = (*pages[:-1], "product", "contact")
     if "pricing" in normalized and "pricing" not in pages:
-        return (*pages[:-1], "pricing", "contact")
+        pages = (*pages[:-1], "pricing", "contact")
     return pages
 
 
@@ -477,13 +500,13 @@ def _generated_site_content(spec: WebsiteSpec, strategy: DesignStrategy) -> dict
             f'<a href="{escape("index.html" if page == "home" else f"{page}.html")}">{escape(_label(page, locale))}</a>'
             for page in spec.pages
         )
-        languages = " ".join(
-            f'<a class="language-link" href="../{other}/index.html" hreflang="{other}">{other.upper()}</a>'
-            for other in spec.locales
-            if other != locale
-        )
         for page in spec.pages:
             filename = "index.html" if page == "home" else f"{page}.html"
+            languages = " ".join(
+                f'<a class="language-link" href="../{other}/{filename}" hreflang="{other}">{other.upper()}</a>'
+                for other in spec.locales
+                if other != locale
+            )
             route = f"{locale}/{filename}"
             title = _label(page, locale)
             description = _description(spec, page, locale)
@@ -531,7 +554,7 @@ def _generated_site_content(spec: WebsiteSpec, strategy: DesignStrategy) -> dict
 def _page_body(spec: WebsiteSpec, page: str, locale: str, strategy: DesignStrategy) -> str:
     if page == "home":
         return (
-            f'<section class="hero"><p class="eyebrow">{escape(spec.business_category.title())}</p>'
+            f'<section class="hero"><p class="eyebrow">{escape(_localized_term(spec.business_category, locale))}</p>'
             f'<h1>{escape(_home_headline(spec, locale))}</h1>'
             f'<p class="lede">{escape(_home_copy(spec, locale))}</p>'
             f'<a class="primary-action" href="contact.html">{escape(_t(locale, "Start a conversation", "Görüşme başlat"))}</a></section>'
@@ -548,21 +571,21 @@ def _page_body(spec: WebsiteSpec, page: str, locale: str, strategy: DesignStrate
             f'<button type="submit">{escape(_t(locale, "Send request", "Talebi gönder"))}</button></form></section>'
         )
     return (
-        f'<section class="content-block"><p class="eyebrow">{escape(spec.business_category.title())}</p>'
+        f'<section class="content-block"><p class="eyebrow">{escape(_localized_term(spec.business_category, locale))}</p>'
         f'<h1>{escape(_label(page, locale))}</h1><p class="lede">{escape(_description(spec, page, locale))}</p>'
         f'<div class="evidence-line"><strong>{escape(_t(locale, "Built around", "Odak"))}</strong>'
-        f"<span>{escape(spec.audience)}</span></div></section>"
+        f"<span>{escape(_localized_term(spec.audience, locale))}</span></div></section>"
     )
 
 
 def _proof_section(spec: WebsiteSpec, locale: str, strategy: DesignStrategy) -> str:
     return (
-        '<section class="proof-band" aria-label="Evidence">'
+        f'<section class="proof-band" aria-label="{_t(locale, "Evidence", "Kan\u0131t")}">'
         f"<h2>{escape(_t(locale, 'Why this structure works', 'Bu yapı neden çalışır'))}</h2>"
         f"<p>{escape(_t(locale, 'The information architecture, hierarchy, and interaction model are derived from the business context rather than a fixed template.', 'Bilgi mimarisi, hiyerarşi ve etkileşim modeli sabit bir şablondan değil iş bağlamından türetilir.'))}</p>"
-        f'<dl><div><dt>{escape(_t(locale, "Audience", "Hedef kitle"))}</dt><dd>{escape(spec.audience)}</dd></div>'
-        f'<div><dt>{escape(_t(locale, "Composition", "Kompozisyon"))}</dt><dd>{escape(strategy.primary_composition)}</dd></div>'
-        f'<div><dt>{escape(_t(locale, "Trust posture", "Güven seviyesi"))}</dt><dd>{escape(spec.trust_requirement)}</dd></div></dl></section>'
+        f'<dl><div><dt>{escape(_t(locale, "Audience", "Hedef kitle"))}</dt><dd>{escape(_localized_term(spec.audience, locale))}</dd></div>'
+        f'<div><dt>{escape(_t(locale, "Composition", "Kompozisyon"))}</dt><dd>{escape(_localized_term(strategy.primary_composition, locale))}</dd></div>'
+        f'<div><dt>{escape(_t(locale, "Trust posture", "Güven seviyesi"))}</dt><dd>{escape(_localized_term(spec.trust_requirement, locale))}</dd></div></dl></section>'
     )
 
 
@@ -594,9 +617,33 @@ def _home_headline(spec: WebsiteSpec, locale: str) -> str:
     return tr if locale == "tr" else en
 
 
+def _localized_term(value: str, locale: str) -> str:
+    if locale != "tr":
+        return value
+    translations = {
+        "law firm": "hukuk b\u00fcrosu", "security": "g\u00fcvenlik",
+        "restaurant": "restoran", "architecture studio": "mimarl\u0131k st\u00fcdyosu",
+        "furniture": "mobilya", "developer platform": "geli\u015ftirici platformu",
+        "financial services": "finansal hizmetler", "healthcare": "sa\u011fl\u0131k",
+        "saas": "yaz\u0131l\u0131m hizmetleri", "professional services": "profesyonel hizmetler",
+        "corporate and enterprise decision makers": "kurumsal karar vericiler",
+        "consumer customers": "bireysel m\u00fc\u015fteriler",
+        "developers and technical teams": "geli\u015ftiriciler ve teknik ekipler",
+        "prospective customers and decision makers": "potansiyel m\u00fc\u015fteriler ve karar vericiler",
+        "high": "y\u00fcksek", "standard": "standart",
+        "minimal-institutional": "kurumsal sadelik",
+        "technical-flow": "teknik ak\u0131\u015f", "layered-architecture": "katmanl\u0131 mimari",
+        "product-showcase": "\u00fcr\u00fcn sunumu", "visual-portfolio": "g\u00f6rsel portf\u00f6y",
+        "media-led": "g\u00f6rsel odakl\u0131", "editorial-split": "editoryal d\u00fczen",
+        "narrative-scroll": "anlat\u0131 ak\u0131\u015f\u0131", "evidence-trust": "kan\u0131t ve g\u00fcven",
+        "documentation-led": "belge odakl\u0131", "structured-comparison": "yap\u0131land\u0131r\u0131lm\u0131\u015f kar\u015f\u0131la\u015ft\u0131rma",
+    }
+    return translations.get(value, value)
+
+
 def _home_copy(spec: WebsiteSpec, locale: str) -> str:
     if locale == "tr":
-        return f"{spec.business_name}, {spec.audience} için güvenilir, erişilebilir ve amaca dönük bir dijital deneyim sunar."
+        return f"{spec.business_name}, {_localized_term(spec.audience, locale)} için güvenilir, erişilebilir ve amaca dönük bir dijital deneyim sunar."
     return f"{spec.business_name} presents a credible, accessible, outcome-oriented experience for {spec.audience}."
 
 

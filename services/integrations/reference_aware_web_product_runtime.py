@@ -405,7 +405,9 @@ def _patch_page_shell(
         1,
     )
     aside_prefix = '            <aside className="composition-note"'
-    strong_marker = '              <strong>{props.primaryComposition.replaceAll("-", " ")}</strong>'
+    strong_marker = '              <strong>{props.compositionLabel}</strong>'
+    if strong_marker not in text:
+        strong_marker = '              <strong>{props.primaryComposition.replaceAll("-", " ")}</strong>'
     if text.count(aside_prefix) != 1:
         raise WebProductRuntimeError(
             "generated Web reference render insertion point is missing"
