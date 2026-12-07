@@ -66,20 +66,23 @@ def _running_service(
         text=True,
     )
     deadline = time.monotonic() + 10
-    while not ready_file.exists():
-        if process.poll() is not None:
-            output = process.stdout.read() if process.stdout is not None else ""
-            raise AssertionError(f"control-plane process exited early: {output}")
-        if time.monotonic() >= deadline:
-            process.kill()
-            raise AssertionError("control-plane process did not become ready")
-        time.sleep(0.01)
-    ready = json.loads(ready_file.read_text(encoding="utf-8"))
-    assert ready["schema_version"] == LATEST_SCHEMA_VERSION
     try:
+        while True:
+            if process.poll() is not None:
+                output = process.stdout.read() if process.stdout is not None else ""
+                raise AssertionError(f"control-plane process exited early: {output}")
+            try:
+                ready = json.loads(ready_file.read_text(encoding="utf-8"))
+                break
+            except (FileNotFoundError, PermissionError):
+                if time.monotonic() >= deadline:
+                    raise AssertionError("control-plane process did not become ready") from None
+                time.sleep(0.01)
+        assert ready["schema_version"] == LATEST_SCHEMA_VERSION
         yield f"http://{ready['host']}:{ready['port']}", process
     finally:
-        process.terminate()
+        if process.poll() is None:
+            process.terminate()
         process.wait(timeout=10)
 
 
