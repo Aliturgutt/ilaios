@@ -23,17 +23,23 @@ variable "release_state" {
   }
 }
 
+variable "maintenance_paused" {
+  type        = bool
+  description = "Explicit maintenance pause: keep the existing runtime infrastructure and persistent state, with no ECS tasks or public load balancer."
+  default     = false
+}
+
 variable "desired_count" {
   type        = number
-  description = "Bounded ECS task count: CANARY=1, LIMITED=2, PRODUCTION=2."
+  description = "Bounded ECS task count: maintenance pause=0, CANARY=1, LIMITED=2, PRODUCTION=2."
   default     = 1
   validation {
-    condition = (
+    condition = var.maintenance_paused ? (var.enable_canary && var.desired_count == 0) : (
       (var.release_state == "CANARY" && var.desired_count == 1) ||
       (var.release_state == "LIMITED" && var.desired_count == 2) ||
       (var.release_state == "PRODUCTION" && var.desired_count == 2)
     )
-    error_message = "CANARY requires desired_count=1; LIMITED and PRODUCTION require desired_count=2."
+    error_message = "Maintenance pause requires enable_canary=true and desired_count=0; otherwise CANARY requires desired_count=1 and LIMITED/PRODUCTION require desired_count=2."
   }
 }
 
