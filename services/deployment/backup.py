@@ -7,6 +7,7 @@ import json
 import sqlite3
 import tempfile
 import zipfile
+from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import cast
 
@@ -31,7 +32,10 @@ class RuntimeBackupManager:
                     snapshot = temporary_root / relative
                     snapshot.parent.mkdir(parents=True, exist_ok=True)
                     try:
-                        with sqlite3.connect(source) as current, sqlite3.connect(snapshot) as target:
+                        with (
+                            closing(sqlite3.connect(source)) as current,
+                            closing(sqlite3.connect(snapshot)) as target,
+                        ):
                             current.backup(target)
                         _verify_sqlite_integrity(snapshot)
                     except sqlite3.Error as exc:
@@ -115,7 +119,7 @@ def _is_sqlite_sidecar(path: Path) -> bool:
 
 
 def _verify_sqlite_integrity(path: Path) -> None:
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection:
         result = connection.execute("PRAGMA integrity_check").fetchone()
     if result != ("ok",):
         raise sqlite3.DatabaseError(f"SQLite integrity check failed for {path.name}")
