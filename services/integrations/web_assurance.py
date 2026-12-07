@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .web_factory import _localized_term
+
 
 class WebAssuranceError(RuntimeError):
     """Raised when generated Web source cannot pass bounded assurance."""
@@ -194,7 +196,6 @@ def _inspect(root: Path) -> list[WebAssuranceFinding]:
         "package.json",
         "site.json",
         "next.config.mjs",
-        "app/layout.tsx",
         "app/globals.css",
         "components/PageShell.tsx",
     )
@@ -211,6 +212,15 @@ def _inspect(root: Path) -> list[WebAssuranceFinding]:
     if findings:
         return findings
 
+    layouts = _layout_targets(root, _site_spec(root))
+    for relative in layouts:
+        if not _exists(root, relative):
+            findings.append(WebAssuranceFinding(
+                "required-file-missing", "build", relative, "required root layout is missing"
+            ))
+    if findings:
+        return findings
+
     config = _read(root, "next.config.mjs")
     for marker, code in (
         ("Content-Security-Policy", "csp-missing"),
@@ -223,14 +233,19 @@ def _inspect(root: Path) -> list[WebAssuranceFinding]:
                 WebAssuranceFinding(code, "security", "next.config.mjs", marker)
             )
 
-    layout = _read(root, "app/layout.tsx")
-    for marker, code in (
-        ("openGraph", "open-graph-missing"),
-        ("alternates", "canonical-metadata-missing"),
-        ("icons", "favicon-metadata-missing"),
-    ):
-        if marker not in layout:
-            findings.append(WebAssuranceFinding(code, "seo", "app/layout.tsx", marker))
+    for relative, (language, _) in layouts.items():
+        layout = _read(root, relative)
+        if f'<html lang="{language}">' not in layout:
+            findings.append(WebAssuranceFinding(
+                "layout-language-mismatch", "accessibility", relative, language
+            ))
+        for marker, code in (
+            ("openGraph", "open-graph-missing"),
+            ("alternates", "canonical-metadata-missing"),
+            ("icons", "favicon-metadata-missing"),
+        ):
+            if marker not in layout:
+                findings.append(WebAssuranceFinding(code, "seo", relative, marker))
 
     for relative, code in (
         ("app/robots.ts", "robots-missing"),
@@ -417,8 +432,9 @@ def _apply_repairs(root: Path, findings: list[WebAssuranceFinding]) -> set[str]:
         "canonical-metadata-missing",
         "favicon-metadata-missing",
     }:
-        _write(root, "app/layout.tsx", _layout(spec))
-        changed.add("app/layout.tsx")
+        for relative, (language, css_path) in _layout_targets(root, spec).items():
+            _write(root, relative, _layout(spec, language, css_path))
+            changed.add(relative)
     if "robots-missing" in codes:
         _write(root, "app/robots.ts", _robots())
         changed.add("app/robots.ts")
@@ -511,13 +527,29 @@ export default config;
 '''
 
 
-def _layout(spec: dict[str, Any]) -> str:
+def _layout_targets(root: Path, spec: dict[str, Any]) -> dict[str, tuple[str, str]]:
+    locales = spec.get("locales") or ["en"]
+    if not isinstance(locales, list) or any(locale not in ("en", "tr") for locale in locales):
+        raise WebAssuranceError("generated site locales are invalid")
+    # Existing single-root artifacts retain their original layout path.
+    # New bilingual projects have independent document roots, including redirect.
+    if _exists(root, "app/layout.tsx") and not _exists(root, "app/(root)/page.tsx"):
+        return {"app/layout.tsx": (locales[0], "./globals.css")}
+    if len(locales) == 1:
+        return {"app/layout.tsx": (locales[0], "./globals.css")}
+    return {
+        "app/(root)/layout.tsx": (locales[0], "../globals.css"),
+        **{f"app/{locale}/layout.tsx": (locale, "../globals.css") for locale in locales},
+    }
+
+
+def _layout(spec: dict[str, Any], language: str, css_path: str) -> str:
     business = json.dumps(str(spec.get("business_name", "Website")), ensure_ascii=False)
-    category = json.dumps(str(spec.get("business_category", "business")), ensure_ascii=False)
-    locale = json.dumps(str((spec.get("locales") or ["en"])[0]))
+    category = json.dumps(_localized_term(str(spec.get("business_category", "business")), language), ensure_ascii=False)
+    locale = json.dumps(language)
     return f'''import type {{ Metadata }} from "next";
 import type {{ ReactNode }} from "react";
-import "./globals.css";
+import {json.dumps(css_path)};
 
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
 export const metadata: Metadata = {{

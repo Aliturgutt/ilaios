@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
-from .web_factory import WebsiteSpec
+from .web_factory import WebsiteSpec, _localized_term
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,11 +72,17 @@ def _project_files(
             ensure_ascii=False,
         ).encode("utf-8"),
         "app/globals.css": _css().encode(),
-        "app/layout.tsx": _layout_source(spec).encode(),
-        "app/page.tsx": _root_source(spec).encode(),
         "components/PageShell.tsx": _page_shell_source().encode(),
         "components/MotionRuntime.tsx": _motion_runtime_source().encode(),
     }
+    if len(spec.locales) == 1:
+        files["app/layout.tsx"] = _layout_source(spec, spec.locales[0], "./globals.css").encode()
+        files["app/page.tsx"] = _root_source(spec).encode()
+    else:
+        files["app/(root)/layout.tsx"] = _layout_source(spec, spec.locales[0], "../globals.css").encode()
+        files["app/(root)/page.tsx"] = _root_source(spec).encode()
+        for locale in spec.locales:
+            files[f"app/{locale}/layout.tsx"] = _layout_source(spec, locale, "../globals.css").encode()
     for locale in spec.locales:
         for page in spec.pages:
             relative = (
@@ -150,15 +156,15 @@ def _tsconfig() -> bytes:
     ).encode()
 
 
-def _layout_source(spec: WebsiteSpec) -> str:
+def _layout_source(spec: WebsiteSpec, language: str, css_path: str) -> str:
     title = json.dumps(spec.business_name, ensure_ascii=False)
     description = json.dumps(
-        f"{spec.business_name} — {spec.business_category}", ensure_ascii=False
+        f"{spec.business_name} — {_localized_term(spec.business_category, language)}", ensure_ascii=False
     )
-    locale = json.dumps(spec.locales[0])
+    locale = json.dumps(language)
     return f'''import type {{ Metadata }} from "next";
 import type {{ ReactNode }} from "react";
-import "./globals.css";
+import {json.dumps(css_path)};
 
 export const metadata: Metadata = {{ title: {title}, description: {description} }};
 
@@ -195,7 +201,10 @@ def _page_source(
         "locale": locale,
         "businessName": spec.business_name,
         "businessCategory": spec.business_category,
-        "audience": spec.audience,
+        "audience": _localized_term(spec.audience, locale),
+        "categoryLabel": _localized_term(spec.business_category, locale),
+        "compositionLabel": _localized_term(primary, locale),
+        "secondaryLabels": [_localized_term(item, locale) for item in secondary],
         "pageName": page,
         "pages": list(spec.pages),
         "locales": list(spec.locales),
@@ -235,6 +244,9 @@ type Props = {
   businessName: string;
   businessCategory: string;
   audience: string;
+  categoryLabel: string;
+  compositionLabel: string;
+  secondaryLabels: readonly string[];
   pageName: string;
   pages: readonly string[];
   locales: readonly string[];
@@ -270,6 +282,17 @@ const focusByCategory: Record<string, readonly string[]> = {
   "professional services": ["Expertise", "Approach", "Trust"],
 };
 
+const focusTranslations: Record<string, string> = {
+  Judgment: "Muhakeme", Evidence: "Kan\u0131t", Continuity: "S\u00fcreklilik",
+  "Threat model": "Tehdit modeli", Controls: "Kontroller", Verification: "Do\u011frulama",
+  Menu: "Men\u00fc", Place: "Mek\u00e2n", Experience: "Deneyim", Context: "Ba\u011flam",
+  Material: "Malzeme", Craft: "Zanaat", Proportion: "Oran", Longevity: "Dayan\u0131kl\u0131l\u0131k",
+  Workflow: "\u0130\u015f ak\u0131\u015f\u0131", Reliability: "G\u00fcvenilirlik", Integration: "Entegrasyon",
+  Risk: "Risk", Clarity: "Netlik", Stewardship: "Sorumlu y\u00f6netim", Care: "Bak\u0131m",
+  Access: "Eri\u015fim", Trust: "G\u00fcven", Outcome: "Sonu\u00e7", Proof: "Kan\u0131t",
+  Expertise: "Uzmanl\u0131k", Approach: "Yakla\u015f\u0131m",
+};
+
 function href(locale: string, page: string) {
   return page === "home" ? `/${locale}` : `/${locale}/${page}`;
 }
@@ -300,7 +323,8 @@ function NewsletterForm({ locale }: { locale: string }) {
 }
 
 function ContextSections(props: Props) {
-  const focus = focusByCategory[props.businessCategory] ?? focusByCategory["professional services"];
+  const raw = focusByCategory[props.businessCategory] ?? focusByCategory["professional services"];
+  const focus = props.locale === "tr" ? raw.map((item) => focusTranslations[item] ?? item) : raw;
   return (
     <section className="context-grid" aria-label={props.locale === "tr" ? "Yaklaşım" : "Approach"}>
       {focus.map((item, index) => (
@@ -327,22 +351,22 @@ export function PageShell(props: Props) {
         </nav>
         <div className="languages">
           {props.locales.filter((locale) => locale !== props.locale).map((locale) => (
-            <a className="language-link" key={locale} href={`/${locale}`} hrefLang={locale}>{locale.toUpperCase()}</a>
+            <a className="language-link" key={locale} href={href(locale, props.pageName)} hrefLang={locale}>{locale.toUpperCase()}</a>
           ))}
         </div>
       </header>
       <main id="main" className={compositionClass} data-composition={props.primaryComposition} data-density={props.informationDensity} data-trust={props.trustRequirement} data-motion-intensity={props.motionIntensity} data-interaction-density={props.interactionDensity} data-scroll-behavior={props.scrollBehavior} data-showcase-behavior={props.showcaseBehavior} data-motion-accessibility={props.motionAccessibility}>
         <section className={props.pageName === "home" ? "hero" : "content-block"}>
           <div className="hero-copy" data-motion="reveal">
-            <p className="eyebrow">{props.businessCategory}</p>
+            <p className="eyebrow">{props.categoryLabel}</p>
             <h1>{props.headline}</h1>
             <p className="lede">{props.copy}</p>
             {props.pageName === "home" && <a className="primary-action" href={href(props.locale, "contact")}>{props.locale === "tr" ? "Görüşme başlat" : "Start a conversation"}</a>}
           </div>
           {props.pageName === "home" && (
             <aside className="composition-note" data-interactive="tilt" aria-label={props.locale === "tr" ? "Tasarım yaklaşımı" : "Design approach"}>
-              <strong>{props.primaryComposition.replaceAll("-", " ")}</strong>
-              <span>{props.secondaryCompositions.join(" · ")}</span>
+              <strong>{props.compositionLabel}</strong>
+              <span>{props.secondaryLabels.join(" · ")}</span>
             </aside>
           )}
           {props.pageName === "contact" && <ContactForm locale={props.locale} />}
@@ -480,7 +504,7 @@ def _headline(spec: WebsiteSpec, locale: str, page: str) -> str:
 def _copy(spec: WebsiteSpec, locale: str, page: str) -> str:
     if locale == "tr":
         if page == "home":
-            return f"{spec.business_name}, {spec.audience} için güvenilir, erişilebilir ve amaca dönük bir dijital deneyim sunar."
+            return f"{spec.business_name}, {_localized_term(spec.audience, locale)} için güvenilir, erişilebilir ve amaca dönük bir dijital deneyim sunar."
         return f"{spec.business_name} için {_label(page, locale).lower()} sayfası; güven, netlik ve kullanıcı aksiyonu için yapılandırılmıştır."
     if page == "home":
         return f"{spec.business_name} presents a credible, accessible, outcome-oriented experience for {spec.audience}."

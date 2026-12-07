@@ -142,3 +142,39 @@ def test_oil_gold_real_factory_artifacts(tmp_path: Path) -> None:
         assert hashlib.sha256((root / item.relative_path).read_bytes()).hexdigest() == item.sha256
     for item in project.files:
         assert hashlib.sha256((Path(project.root_path) / item.relative_path).read_bytes()).hexdigest() == item.sha256
+
+
+def test_oil_gold_language_switch_and_localized_document_roots(tmp_path: Path) -> None:
+    from services.integrations.web_factory import derive_website_spec
+    from services.integrations.web_project import materialize_next_project
+    from services.integrations.web_assurance import certify_with_bounded_repair
+
+    spec = derive_website_spec(
+        "oil-gold-locale", "OIL GOLD markasi icin TR/EN urun sayfasi olan web sitesi"
+    )
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    grant = ExecutionGrant(
+        "locale-test", "web-worker", frozenset({"web.build"}),
+        frozenset({spec.site_id}), now + timedelta(minutes=5), BlastRadiusBudget(1, 1),
+    )
+    result = GovernedWebFactory(GrantPolicy(), tmp_path / "preview").build_generated_site(
+        spec, grant=grant, now=now
+    )
+    preview = Path(result.bundle_path)
+    tr = (preview / "tr/index.html").read_text(encoding="utf-8")
+    assert "prospective customers" not in tr
+    assert "professional services" not in tr
+    product = (preview / "tr/product.html").read_text(encoding="utf-8")
+    assert 'href="../en/product.html" hreflang="en"' in product
+    source = materialize_next_project(spec, result.design_strategy, tmp_path / "source")
+    certified = certify_with_bounded_repair(Path(source.root_path))
+    assert certified["passed"] is True
+    root = Path(certified["certified_project_path"])
+    for locale in ("en", "tr"):
+        layout = (root / "app" / locale / "layout.tsx").read_text(encoding="utf-8")
+        assert f'<html lang="{locale}">' in layout
+        assert "openGraph" in layout
+    tr_page = (root / "app/tr/page.tsx").read_text(encoding="utf-8")
+    assert '"categoryLabel": "profesyonel hizmetler"' in tr_page
+    assert '"audience": "potansiyel m\u00fc\u015fteriler ve karar vericiler"' in tr_page
+    assert 'href={href(locale, props.pageName)}' in (root / "components/PageShell.tsx").read_text(encoding="utf-8")
