@@ -269,7 +269,12 @@ def test_source_assurance_binds_request_scoped_script_nonce(tmp_path: Path) -> N
     assert "script-src 'self' 'nonce-" in proxy
     assert "'strict-dynamic'" in proxy
     assert "object-src 'none'" in proxy
-    assert "script-src 'self' 'unsafe-inline'" not in proxy
+    assert "'unsafe-inline'" not in proxy
+    assert "'unsafe-eval'" not in proxy
+    assert "style-src 'self' 'nonce-" in proxy
+    assert "style-src-attr 'none'" in proxy
+    assert "frame-ancestors 'none'" in proxy
+    assert 'response.headers.set("Cache-Control", "private, no-store")' in proxy
     assert 'headers.set("Content-Security-Policy", policy)' in proxy
     assert 'response.headers.set("Content-Security-Policy", policy)' in proxy
     assert "Content-Security-Policy" not in (certified / "next.config.mjs").read_text()
