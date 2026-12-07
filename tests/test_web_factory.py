@@ -84,3 +84,61 @@ def test_golden_workflow_rejects_incomplete_site(tmp_path: Path) -> None:
         GovernedWebFactory(GrantPolicy(), tmp_path).build_official_site(
             "ilaios-official", ("home",), grant=_grant(now), now=now
         )
+
+
+@pytest.mark.parametrize("objective", [
+    "OIL GOLD markas\u0131 i\u00e7in T\u00dcRK\u00c7E/\u0130NG\u0130L\u0130ZCE \u00fcr\u00fcn sayfas\u0131 olan web sitesi",
+    "OIL GOLD markasi icin TR/EN urun sayfasi olan web sitesi",
+    'Create a website for brand: OIL GOLD with English and Turkish product pages',
+    '"OIL GOLD" marka icin EN/TR urunler sayfasi',
+])
+def test_explicit_brand_bilingual_product_page(objective: str) -> None:
+    from services.integrations.web_factory import derive_website_spec
+
+    spec = derive_website_spec("oil-gold-regression", objective)
+    assert spec.business_name == "OIL GOLD"
+    assert spec.locales == ("en", "tr")
+    assert spec.pages.count("product") == 1
+    assert spec.pages[-1] == "contact"
+
+
+def test_product_detection_does_not_match_production() -> None:
+    from services.integrations.web_factory import derive_website_spec
+
+    spec = derive_website_spec("regression", "Website for Arc Studio with production services")
+    assert spec.business_name == "Arc Studio"
+    assert spec.locales == ("en",)
+    assert "product" not in spec.pages
+
+
+def test_oil_gold_real_factory_artifacts(tmp_path: Path) -> None:
+    from services.integrations.web_factory import derive_website_spec
+    from services.integrations.web_project import materialize_next_project
+
+    spec = derive_website_spec(
+        "oil-gold-artifact", "OIL GOLD markasi icin TR/EN urun sayfasi olan web sitesi"
+    )
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    grant = ExecutionGrant(
+        "oil-gold-test-grant", "web-worker", frozenset({"web.build"}),
+        frozenset({spec.site_id}), now + timedelta(minutes=5),
+        BlastRadiusBudget(1, 1),
+    )
+    result = GovernedWebFactory(GrantPolicy(), tmp_path / "preview").build_generated_site(
+        spec, grant=grant, now=now
+    )
+    assert result.accepted is True
+    assert result.official_brand == "OIL GOLD"
+    root = Path(result.bundle_path)
+    project = materialize_next_project(spec, result.design_strategy, tmp_path / "source")
+    for locale, title in (("en", "Product"), ("tr", "\u00dcr\u00fcn")):
+        html = (root / locale / "product.html").read_text(encoding="utf-8")
+        assert f'<html lang="{locale}">' in html
+        assert f"<title>OIL GOLD \u2014 {title}</title>" in html
+        route = Path(project.root_path) / "app" / locale / "product" / "page.tsx"
+        assert route.is_file()
+        assert '"businessName": "OIL GOLD"' in route.read_text(encoding="utf-8")
+    for item in result.files:
+        assert hashlib.sha256((root / item.relative_path).read_bytes()).hexdigest() == item.sha256
+    for item in project.files:
+        assert hashlib.sha256((Path(project.root_path) / item.relative_path).read_bytes()).hexdigest() == item.sha256

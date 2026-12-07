@@ -120,7 +120,7 @@ def derive_website_spec(request_id: str, objective: str) -> WebsiteSpec:
         raise ValueError("website request and objective must be non-blank and trimmed")
     if len(objective) > 20_000:
         raise ValueError("website objective exceeds one-prompt input limit")
-    normalized = " ".join(objective.casefold().split())
+    normalized = " ".join(objective.casefold().replace("i\u0307", "i").split())
     site_id = f"site-{hashlib.sha256(f'{request_id}\0{objective}'.encode()).hexdigest()[:20]}"
     bilingual = any(
         term in normalized
@@ -132,8 +132,11 @@ def derive_website_spec(request_id: str, objective: str) -> WebsiteSpec:
             "ingilizce/türkçe",
         )
     )
-    turkish = any(term in normalized for term in ("türkçe", "turkish", "turkce"))
-    english = any(term in normalized for term in ("english", "ingilizce"))
+    bilingual = bilingual or bool(
+        re.search(r"\b(?:tr\s*[/&,+-]\s*en|en\s*[/&,+-]\s*tr)\b", normalized)
+    )
+    turkish = bool(re.search(r"\b(?:t\u00fcrk\u00e7e|turkish|turkce)\b", normalized))
+    english = bool(re.search(r"\b(?:english|ingilizce|\u0131ngilizce)\b", normalized))
     locales = ("en", "tr") if bilingual or (turkish and english) else (("tr",) if turkish else ("en",))
     category = _category(normalized)
     premium = any(term in normalized for term in ("premium", "luxury", "lüks", "high-end"))
@@ -348,6 +351,19 @@ def _category(normalized: str) -> str:
 
 
 def _business_name(objective: str, category: str) -> str:
+    # Explicit brand declarations take precedence over the legacy English heuristic.
+    # Bound unquoted names to uppercase words; quoted names may use mixed case.
+    upper = r"[A-Z\u00c7\u011e\u0130\u00d6\u015e\u00dc][A-Z\u00c7\u011e\u0130\u00d6\u015e\u00dc0-9&'-]*"
+    name = rf'(?:"([^"\r\n]{{1,48}})"|({upper}(?:[ \t]+{upper}){{0,5}}))'
+    for pattern in (
+        rf"(?i:\b(?:brand|marka(?:s[\u0131i])?)\s*:\s*){name}(?![\w-])",
+        rf"(?<![\w-]){name}\s+(?i:brand|marka(?:s[\u0131i])?)\b",
+    ):
+        explicit = re.search(pattern, objective)
+        if explicit:
+            candidate = (explicit.group(1) or explicit.group(2)).strip()
+            if 1 <= len(candidate) <= 48:
+                return candidate
     match = re.search(r"\bfor\s+([A-Z][A-Za-z0-9&' -]{1,48})", objective)
     if match:
         candidate = match.group(1).strip(" .,-")
@@ -393,8 +409,15 @@ def _pages(category: str, normalized: str) -> tuple[str, ...]:
         "professional services": ("home", "services", "about", "contact"),
     }
     pages = category_pages[category]
+    product_requested = bool(re.search(
+        r"\b(?:products?\s+(?:pages?|catalog(?:ue)?)|products|"
+        r"[u\u00fc]r[u\u00fc]n(?:ler(?:i)?)?\s+sayfas[\u0131i]|[u\u00fc]r[u\u00fc]nler)\b",
+        normalized,
+    ))
+    if product_requested and "product" not in pages:
+        pages = (*pages[:-1], "product", "contact")
     if "pricing" in normalized and "pricing" not in pages:
-        return (*pages[:-1], "pricing", "contact")
+        pages = (*pages[:-1], "pricing", "contact")
     return pages
 
 
